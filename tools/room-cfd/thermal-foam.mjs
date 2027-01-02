@@ -247,8 +247,18 @@ const endpointProbe = `
 
 export function peakCourant(log,steps,endpoint,cells) {
   const valid = n=>Number.isFinite(n) && n>=0;
-  const history = [...log.matchAll(/^Courant Number mean: .*? max: (\S+)/gm)].map(m=>Number(m[1]));
-  if (history.length!==steps+1 || !history.every(valid)) throw Error("Missing Courant history.");
+  const courant = /^Courant Number mean:[ \t]+(\S+)[ \t]+max:[ \t]+(\S+)$/;
+  const history = [];
+  for (const [row] of log.matchAll(/^.+$/gm)) {
+    const line = row.trim();
+    if (!/^Courant Number\b/.test(line)) continue;
+    const match = courant.exec(line);
+    if (!match) throw Error("Invalid Courant history.");
+    const mean = solverNumber(match[1]), max = solverNumber(match[2]);
+    if (!valid(mean) || !valid(max)) throw Error("Invalid Courant history.");
+    history.push(max);
+  }
+  if (history.length!==steps+1) throw Error("Missing Courant history.");
   let peak = Math.max(...history);
   if (endpoint!==undefined) {
     for (const value of scalarCells(endpoint,cells,valid,"Invalid Courant endpoint.")) peak = Math.max(peak,value);
