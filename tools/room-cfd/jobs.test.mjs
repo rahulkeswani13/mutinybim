@@ -5,6 +5,11 @@ import { createBoxQueue } from "./jobs.mjs";
 
 const prepare = revision => ({ inputFingerprint: revision, input: { spaceId: "r" }, counts: [1,1,1] });
 const answer = { spaceId: "r", counts: [1,1,1], vectors: [[1,0,0]], warning: "Sample" };
+function deferred() {
+  let resolve;
+  const promise = new Promise(res => { resolve = res; });
+  return { promise, resolve };
+}
 test("admit only approved inputs and discard late or outdated results", async () => {
   let revision = "a";
   const current = () => revision;
@@ -51,4 +56,104 @@ test("do not attach a shifted velocity field to the approved room", async () => 
   const solve = async () => ({ ...answer, originM: [2, 2, 1], dimensionsM });
   const job = createBoxQueue(solve, plan)(() => "a", {}, "a");
   assert.equal((await job.done).status, "failed");
+});
+
+test("saturate eight approved jobs, cancel a queued case and admit after draining", async t => {
+  const started = deferred(), release = deferred();
+  t.after(() => release.resolve());
+  let calls = 0, active = 0, peak = 0;
+  const solve = async () => {
+    calls++;
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      if (calls === 1) { started.resolve(); await release.promise; }
+      return answer;
+    } finally { active--; }
+  };
+  const current = () => "a";
+  const submit = createBoxQueue(solve, prepare);
+  const jobs = [submit(current, {}, "a")];
+  await started.promise;
+  assert.equal(jobs[0].read().status, "running");
+  for (let i = 1; i < 8; i++) jobs.push(submit(current, {}, "a"));
+  assert.equal(jobs[7].read().status, "queued");
+  assert.throws(() => submit(current, {}, "a"), /Wait for an active case to finish/);
+  jobs[4].cancel();
+  assert.throws(() => submit(current, {}, "a"), /Wait for an active case to finish/);
+  release.resolve();
+  const results = await Promise.all(jobs.map(job => job.done));
+  assert.equal(results.filter(result => result.status === "succeeded").length, 7);
+  assert.equal(results.filter(result => result.status === "failed").length, 1);
+  assert.equal(results[4].error, "Cancelled");
+  assert.equal(results[4].metrics, undefined);
+  assert.equal(calls, 7);
+  assert.equal(peak, 1);
+  const admitted = submit(current, {}, "a");
+  assert.equal((await admitted.done).status, "succeeded");
+  assert.equal(calls, 8);
+});
+
+test("restore full capacity in a second batch after a solver rejection", async t => {
+  const started = deferred(), release = deferred();
+  t.after(() => release.resolve());
+  let calls = 0, active = 0, peak = 0;
+  const solve = async () => {
+    calls++;
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      if (calls === 1) throw Error("Solver rejected");
+      if (calls === 2) started.resolve();
+      await release.promise;
+      return answer;
+    } finally { active--; }
+  };
+  const current = () => "a";
+  const submit = createBoxQueue(solve, prepare);
+  const rejected = await submit(current, {}, "a").done;
+  assert.equal(rejected.status, "failed");
+  assert.match(rejected.error, /Solver rejected/);
+  assert.equal(rejected.metrics, undefined);
+  const jobs = [submit(current, {}, "a")];
+  await started.promise;
+  for (let i = 1; i < 8; i++) jobs.push(submit(current, {}, "a"));
+  assert.throws(() => submit(current, {}, "a"), /Wait for an active case to finish/);
+  release.resolve();
+  const results = await Promise.all(jobs.map(job => job.done));
+  assert.ok(results.every(result => result.status === "succeeded"));
+  assert.equal(calls, 9);
+  assert.equal(peak, 1);
+});
+
+test("restore full capacity in a second batch after a stale revision", async t => {
+  const started = deferred(), release = deferred();
+  t.after(() => release.resolve());
+  let revision = "a";
+  let calls = 0, active = 0, peak = 0;
+  const solve = async () => {
+    calls++;
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      if (calls === 1) { revision = "b"; return answer; }
+      if (calls === 2) started.resolve();
+      await release.promise;
+      return answer;
+    } finally { active--; }
+  };
+  const current = () => revision;
+  const submit = createBoxQueue(solve, prepare);
+  const stale = await submit(current, {}, "a").done;
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.metrics, undefined);
+  const jobs = [submit(current, {}, "b")];
+  await started.promise;
+  for (let i = 1; i < 8; i++) jobs.push(submit(current, {}, "b"));
+  assert.throws(() => submit(current, {}, "b"), /Wait for an active case to finish/);
+  release.resolve();
+  const results = await Promise.all(jobs.map(job => job.done));
+  assert.ok(results.every(result => result.status === "succeeded"));
+  assert.equal(calls, 9);
+  assert.equal(peak, 1);
 });
