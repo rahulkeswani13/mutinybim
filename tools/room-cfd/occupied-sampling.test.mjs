@@ -67,6 +67,10 @@ test("require one unambiguous top-level velocity internalField declaration", () 
   const l1 = "internalField nonuniform List<vector> 1 ((1 0 0));";
   const l2 = "internalField nonuniform List<vector> 1 ((2 0 0));";
   for (const [label, fieldText] of [
+    ["quoted key first", `"internalField" uniform (9 0 0); ${u1}`],
+    ["quoted key last", `${u1} /* another */ "internalField" uniform (9 0 0);`],
+    ["pattern key after header", `FoamFile { object U; } "internal.*" uniform (9 0 0); ${u1}`],
+    ["internalField used only as a value", `note ${u1}`],
     ["duplicate uniform", `${u1} ${u2}`],
     ["identical duplicate uniform", `${u1}${u1}`],
     ["duplicate list", `${l1}\n${l2}`],

@@ -57,6 +57,7 @@ export function internalFieldDeclaration(text, error) {
   let declaration;
   let depth = 0;
   let parens = 0;
+  let keyExpected = true;
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -65,6 +66,10 @@ export function internalFieldDeclaration(text, error) {
       continue;
     }
     if (ch === '"') {
+      // Top-level quoted keys can be patterns matching internalField. We read
+      // solver output, not dictionary patterns. Quoted values, including notes,
+      // and nested boundary patch patterns cannot define the field.
+      if (!depth && !parens && keyExpected) throw Error(error);
       i = skipString(text, i, error);
       continue;
     }
@@ -76,6 +81,7 @@ export function internalFieldDeclaration(text, error) {
     if (ch === "}") {
       if (depth === 0) throw Error(error);
       depth--;
+      if (!depth && !parens) keyExpected = true;
       i++;
       continue;
     }
@@ -94,6 +100,7 @@ export function internalFieldDeclaration(text, error) {
       i++;
       continue;
     }
+    if (!parens && ch === ";") keyExpected = true;
     if (parens > 0 || isWordBreak(ch)) {
       i++;
       continue;
@@ -101,6 +108,8 @@ export function internalFieldDeclaration(text, error) {
     const end = readWord(text, i);
     const word = text.slice(i, end);
     i = end;
+    if (!keyExpected) continue;
+    keyExpected = false;
     if (word !== "internalField") continue;
     if (declaration !== undefined) throw Error(error);
     const parts = [];
@@ -135,6 +144,7 @@ export function internalFieldDeclaration(text, error) {
     }
     if (!terminated) throw Error(error);
     declaration = parts.join("").trim();
+    keyExpected = true;
   }
   if (depth !== 0 || parens !== 0 || declaration === undefined) throw Error(error);
   return declaration;

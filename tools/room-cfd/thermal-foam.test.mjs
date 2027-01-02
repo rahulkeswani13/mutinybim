@@ -73,6 +73,10 @@ test("require one unambiguous top-level Courant endpoint internalField declarati
   const l1 = "internalField nonuniform List<scalar> 2 (0.1 0.2);";
   const l2 = "internalField nonuniform List<scalar> 2 (0.1 0.51);";
   for (const [label, badEndpoint] of [
+    ["quoted key first", `"internalField" uniform 0.9; ${u1}`],
+    ["quoted key last", `${u1} /* another */ "internalField" uniform 0.9;`],
+    ["pattern key after header", `FoamFile { object U; } "internal.*" uniform 0.9; ${u1}`],
+    ["internalField used only as a value", `note ${u1}`],
     ["duplicate uniform", `${u1} ${u2}`],
     ["duplicate list", `${l1}\n${l2}`],
     ["uniform then nonuniform", `${u1}\n${l2}`],
@@ -104,6 +108,10 @@ test("require one unambiguous top-level temperature internalField declaration", 
   const l1 = "internalField nonuniform List<scalar> 2 (293 294);";
   const l2 = "internalField nonuniform List<scalar> 2 (315 316);";
   for (const [label, fieldText] of [
+    ["quoted key first", `"internalField" uniform 305; ${u1}`],
+    ["quoted key last", `${u1} /* another */ "internalField" uniform 305;`],
+    ["pattern key after header", `FoamFile { object U; } "internal.*" uniform 305; ${u1}`],
+    ["internalField used only as a value", `note ${u1}`],
     ["duplicate uniform", `${u1} ${u2}`],
     ["identical duplicate uniform", `${u1}${u1}`],
     ["duplicate list", `${l1}\n${l2}`],
