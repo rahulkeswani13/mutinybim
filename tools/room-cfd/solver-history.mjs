@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // OpenFOAM writes decimal/scientific values. JS also accepts empty strings and hex.
-const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const decimal = /^[+-]?(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 export function solverNumber(text) {
   const value = Number(text);
-  return decimal.test(text) && Number.isFinite(value) ? value : NaN;
+  const match = decimal.exec(text);
+  // Nonzero solver evidence that underflows to ±0 is no more readable than an overflow.
+  if (!match || !Number.isFinite(value) || (value === 0 && /[1-9]/.test(match[1]))) return NaN;
+  return value;
 }
 
 /** An unrelated log row has no time. A broken step marker must never be skipped. */

@@ -21,7 +21,7 @@ test("reject missing, invalid and unconverged clipped-cell pressure solves withi
   const loop = pass("0.01").repeat(5)+pass("9.99e-11");
   const log = "Time = 30s\n"+loop.repeat(2)+"Time = 60s\n"+loop.repeat(2);
   verifyClippedPressure(log,2);
-  for (const bad of [log.replace("9.99e-11","1.01e-10"),log.replace("0.01","nan"),
+  for (const bad of [log.replace("9.99e-11","1.01e-10"),log.replace("0.01","nan"),log.replace("9.99e-11","1e-500"),
     log.replace("Iterations 12","Iterations 1000"),log.replace(loop,""),
     log.replace("Time = 60s\n"+loop,loop+"Time = 60s\n")]) {
     assert.throws(()=>verifyClippedPressure(bad,2),/pressure/);
@@ -59,17 +59,21 @@ test("include the final flux peak and reject incomplete Courant evidence",()=>{
     assert.throws(()=>peakCourant(history,2,endpoint.replace("0.51",bad),2),/Courant/);
   }
   const base = "Courant Number mean: 0 max: 0\n";
-  for (const badMean of ["NaN","Infinity","-Infinity","-0.1","-1e-6","","0x10","0b10","0o10","1e999","1abc","1.2.3","1_0","1e","."]) {
+  assert.equal(peakCourant(base+"Courant\tNumber mean: 2e-1 max: .2\n",1),0.2);
+  assert.equal(peakCourant(base+"Courant Number mean: -0e-500 max: 0\n",1),0);
+  for (const badMean of ["-1e-500","NaN","Infinity","-Infinity","-0.1","-1e-6","","0x10","0b10","0o10","1e999","1abc","1.2.3","1_0","1e","."]) {
     const line = `Courant Number mean: ${badMean} max: 0.2\n`;
     assert.throws(()=>peakCourant(base+line,1,"internalField uniform 0.1;",1),/Invalid Courant history/,`bad mean ${JSON.stringify(badMean)}`);
     assert.throws(()=>peakCourant(base+line+"Courant Number mean: 0.1 max: 0.2\n",1,"internalField uniform 0.1;",1),/Invalid Courant history/,`extra bad mean ${JSON.stringify(badMean)}`);
   }
-  for (const badMax of ["NaN","Infinity","-Infinity","-0.1","","0x10","0b10","0o10","1e999","1abc","1.2.3","1_0"]) {
+  for (const badMax of ["1e-500","NaN","Infinity","-Infinity","-0.1","","0x10","0b10","0o10","1e999","1abc","1.2.3","1_0"]) {
     const line = `Courant Number mean: 0 max: ${badMax}\n`;
     assert.throws(()=>peakCourant(base+line,1,"internalField uniform 0.1;",1),/Invalid Courant history/,`bad max ${JSON.stringify(badMax)}`);
     assert.throws(()=>peakCourant(base+line+"Courant Number mean: 0.1 max: 0.2\n",1,"internalField uniform 0.1;",1),/Invalid Courant history/,`extra bad max ${JSON.stringify(badMax)}`);
   }
   for (const badLine of [
+    "Courant Number mean: 0.9 max: 0.2\n",
+    "Courant  Number mean: NaN max: 0.2\n",
     "Courant Number mean: 0\n",
     "Courant Number max: 0.2\n",
     "Courant Number mean: 0 max: 0.2 extra\n",

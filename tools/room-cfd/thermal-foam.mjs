@@ -247,19 +247,20 @@ const endpointProbe = `
 
 export function peakCourant(log,steps,endpoint,cells) {
   const valid = n=>Number.isFinite(n) && n>=0;
-  const courant = /^Courant Number mean:[ \t]+(\S+)[ \t]+max:[ \t]+(\S+)$/;
-  const history = [];
+  const courant = /^Courant[ \t]+Number[ \t]+mean:[ \t]+(\S+)[ \t]+max:[ \t]+(\S+)$/;
+  let samples = 0, peak = 0;
   for (const [row] of log.matchAll(/^.+$/gm)) {
     const line = row.trim();
-    if (!/^Courant Number\b/.test(line)) continue;
+    if (!/^Courant\s+Number\b/.test(line)) continue;
     const match = courant.exec(line);
     if (!match) throw Error("Invalid Courant history.");
     const mean = solverNumber(match[1]), max = solverNumber(match[2]);
-    if (!valid(mean) || !valid(max)) throw Error("Invalid Courant history.");
-    history.push(max);
+    // The volume-weighted mean cannot exceed the largest cell value used for the time-step check.
+    if (!valid(mean) || !valid(max) || mean > max) throw Error("Invalid Courant history.");
+    samples++;
+    peak = Math.max(peak,max);
   }
-  if (history.length!==steps+1) throw Error("Missing Courant history.");
-  let peak = Math.max(...history);
+  if (samples!==steps+1) throw Error("Missing Courant history.");
   if (endpoint!==undefined) {
     for (const value of scalarCells(endpoint,cells,valid,"Invalid Courant endpoint.")) peak = Math.max(peak,value);
   }
