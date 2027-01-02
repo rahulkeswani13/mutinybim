@@ -156,6 +156,160 @@ test("count each air terminal once toward the 24-device limit",()=>{
   }
 });
 
+function stackedFixture(revision = 1, upperFlows = [500, 300, 200]) {
+  const base = fixture();
+  const e = base.model.elements;
+  const upperLevelId = "l3";
+  const upperLevelName = "Level 3";
+  const meta = { version: 1, authoredRev: {} };
+  e[upperLevelId] = { ...meta, kind: "level", id: upperLevelId, name: upperLevelName, elevationMm: 7000 };
+  e.study2 = { ...e.study, id: "study2", name: "Study Upper", number: "B", levelId: upperLevelId };
+  e.lid2 = { ...e.lid, id: "lid2", levelId: upperLevelId };
+  for (let i = 0; i < 4; i++) {
+    const wall = e["side" + i];
+    const id = "side2_" + i;
+    e[id] = {
+      ...wall,
+      id,
+      partition: { ...wall.partition, level: upperLevelName },
+      placement: { ...wall.placement, levelId: upperLevelId },
+    };
+  }
+  const [supplyCfm, returnCfm, exhaustCfm] = upperFlows;
+  for (const [baseId, id, airflow] of [["S", "S2", supplyCfm], ["R", "R2", returnCfm], ["E", "E2", exhaustCfm]]) {
+    const src = e[baseId];
+    e[id] = { ...src, id, levelId: upperLevelId, values: { ...src.values, airflow } };
+  }
+  const model = { ...base.model, revision };
+  const downstairs = { ...base, model };
+  const upstairs = {
+    model,
+    spaceId: "study2",
+    caseId: "winter",
+    epJSON: { Zone: { "Study Upper": {} } },
+    modelTerminals: [
+      { id: "R2", clearSizeM: [0.25, 0.25] },
+      { id: "S2", clearSizeM: [0.25, 0.25], temperatureK: 293 },
+      { id: "E2", clearSizeM: [0.25, 0.25] },
+    ],
+  };
+  const downPlan = { ...plan, revision };
+  const upPlan = { ...plan, spec: { ...spec, spaceId: "study2" }, revision, originM: [10, -3, 7] };
+  return { model, downstairs, upstairs, downPlan, upPlan };
+}
+
+test("keep vertically stacked rooms and diffusers isolated across revisions", () => {
+  const cfmToM3s = cfm => cfm * 0.028316846592 / 60;
+
+  // Orphan clone at 7,000 mm with 500 CFM does not enter the downstairs snapshot.
+  {
+    const orphan = fixture();
+    const e = orphan.model.elements;
+    e.l3 = { version: 1, authoredRev: {}, kind: "level", id: "l3", name: "Level 3", elevationMm: 7000 };
+    e.S2 = { ...e.S, id: "S2", levelId: "l3", values: { airflow: 500 } };
+    const snap = roomSnapshot(plan, () => orphan);
+    assert.deepEqual(snap.terminals.map(t => t.id), ["E", "R", "S"]);
+    assert.ok(Math.abs(snap.terminals[2].flowM3s - cfmToM3s(20)) < 1e-12);
+  }
+
+  // Two complete vertically stacked rooms map independently with matching local patches.
+  const rev1 = stackedFixture(1, [500, 300, 200]);
+  const down1 = roomTerminals(rev1.model, "study");
+  const up1 = roomTerminals(rev1.model, "study2");
+  assert.deepEqual(down1.mapping.issues, []);
+  assert.deepEqual(up1.mapping.issues, []);
+  assert.deepEqual(down1.mapping.faces.map(f => f.id), ["E", "R", "S"]);
+  assert.deepEqual(up1.mapping.faces.map(f => f.id), ["E2", "R2", "S2"]);
+  assert.deepEqual(
+    roomTerminalsRead.run(rev1.model, { spaceId: "study2" }, { complete: true }).mapping.faces,
+    up1.mapping.faces,
+  );
+  assert.ok(Math.abs(down1.mapping.supplyM3s - cfmToM3s(20)) < 1e-12);
+  assert.ok(Math.abs(down1.mapping.outletM3s - cfmToM3s(20)) < 1e-12);
+  assert.ok(Math.abs(up1.mapping.supplyM3s - cfmToM3s(500)) < 1e-12);
+  assert.ok(Math.abs(up1.mapping.outletM3s - cfmToM3s(500)) < 1e-12);
+  const expectedFaces = [
+    ["E", "exhaust", "zMax", [1.3426, 1.3426], [1.6474, 1.6474]],
+    ["R", "return", "zMax", [1.9402, 1.1902], [2.5498, 1.7998]],
+    ["S", "supply", "zMax", [0.4402, 1.1902], [1.0498, 1.7998]],
+  ];
+  const expectedTerminals = [
+    ["E", "exhaust", "zMax", [1.37, 1.37], [1.62, 1.62]],
+    ["R", "return", "zMax", [2.12, 1.37], [2.37, 1.62]],
+    ["S", "supply", "zMax", [0.62, 1.37], [0.87, 1.62]],
+  ];
+  const closePair = (actual, expected, tol) =>
+    Math.abs(actual[0] - expected[0]) < tol && Math.abs(actual[1] - expected[1]) < tol;
+  for (let i = 0; i < 3; i++) {
+    const [baseId, kind, patch, fromM, toM] = expectedFaces[i];
+    for (const [face, id] of [[down1.mapping.faces[i], baseId], [up1.mapping.faces[i], baseId + "2"]]) {
+      assert.equal(face.id, id);
+      assert.equal(face.kind, kind);
+      assert.equal(face.patch, patch);
+      assert.ok(closePair(face.fromM, fromM, 1e-9), `${id} fromM ${face.fromM}`);
+      assert.ok(closePair(face.toM, toM, 1e-9), `${id} toM ${face.toM}`);
+    }
+    assert.deepEqual(up1.mapping.faces[i].fromM, down1.mapping.faces[i].fromM);
+    assert.deepEqual(up1.mapping.faces[i].toM, down1.mapping.faces[i].toM);
+  }
+  const downSnap1 = roomSnapshot(rev1.downPlan, () => rev1.downstairs);
+  const upSnap1 = roomSnapshot(rev1.upPlan, () => rev1.upstairs);
+  assert.deepEqual(downSnap1.terminals.map(t => t.id), ["E", "R", "S"]);
+  assert.deepEqual(upSnap1.terminals.map(t => t.id), ["E2", "R2", "S2"]);
+  for (let i = 0; i < 3; i++) {
+    const [baseId, kind, patch, fromM, toM] = expectedTerminals[i];
+    for (const [terminal, id] of [[downSnap1.terminals[i], baseId], [upSnap1.terminals[i], baseId + "2"]]) {
+      assert.equal(terminal.id, id);
+      assert.equal(terminal.kind, kind);
+      assert.equal(terminal.patch, patch);
+      assert.ok(closePair(terminal.fromM, fromM, 1e-10), `${id} terminal fromM ${terminal.fromM}`);
+      assert.ok(closePair(terminal.toM, toM, 1e-10), `${id} terminal toM ${terminal.toM}`);
+    }
+  }
+  assert.deepEqual(downSnap1.originM, [10, -3, 3.5]);
+  assert.deepEqual(upSnap1.originM, [10, -3, 7]);
+  assert.ok(Math.abs(upSnap1.terminals[2].flowM3s - cfmToM3s(500)) < 1e-12);
+
+  // Upstairs-only unbalanced edit (revision 2) leaves downstairs usable and physically unchanged.
+  const rev2 = stackedFixture(2, [600, 300, 200]);
+  rev2.model.elements.S2.version++;
+  const down2 = roomTerminals(rev2.model, "study");
+  const up2 = roomTerminals(rev2.model, "study2");
+  assert.deepEqual(down2.mapping.issues, []);
+  assert.deepEqual(down2.mapping.faces, down1.mapping.faces);
+  assert.equal(down2.mapping.supplyM3s, down1.mapping.supplyM3s);
+  assert.equal(down2.mapping.outletM3s, down1.mapping.outletM3s);
+  assert.ok(up2.mapping.issues.some(issue => /Balance supply against return and exhaust/.test(issue)), String(up2.mapping.issues));
+  assert.throws(() => roomSnapshot(rev2.upPlan, () => rev2.upstairs), /Balance supply against return and exhaust/);
+  const downSnap2 = roomSnapshot(rev2.downPlan, () => rev2.downstairs);
+  assert.deepEqual(downSnap2.modelTerminalFaces, downSnap1.modelTerminalFaces);
+  assert.deepEqual(downSnap2.terminals, downSnap1.terminals);
+  assert.notEqual(downSnap2.fingerprint, downSnap1.fingerprint);
+
+  // Upstairs-only balanced edit (revision 3) updates upstairs while keeping downstairs fixed.
+  const rev3 = stackedFixture(3, [600, 400, 200]);
+  rev3.model.elements.S2.version++;
+  rev3.model.elements.R2.version++;
+  const down3 = roomTerminals(rev3.model, "study");
+  const up3 = roomTerminals(rev3.model, "study2");
+  assert.deepEqual(down3.mapping.issues, []);
+  assert.deepEqual(up3.mapping.issues, []);
+  assert.deepEqual(down3.mapping.faces, down1.mapping.faces);
+  assert.ok(Math.abs(up3.mapping.supplyM3s - cfmToM3s(600)) < 1e-12);
+  assert.ok(Math.abs(up3.mapping.outletM3s - cfmToM3s(600)) < 1e-12);
+  const downSnap3 = roomSnapshot(rev3.downPlan, () => rev3.downstairs);
+  const upSnap3 = roomSnapshot(rev3.upPlan, () => rev3.upstairs);
+  assert.deepEqual(downSnap3.terminals, downSnap1.terminals);
+  assert.ok(Math.abs(upSnap3.terminals[2].flowM3s - cfmToM3s(600)) < 1e-12);
+
+  // Same-level overlapping space remains refused as a control.
+  const overlap = fixture();
+  overlap.model.elements.another = { ...overlap.model.elements.study, id: "another" };
+  const overlapIssues = roomTerminals(overlap.model, "study").mapping.issues;
+  assert.ok(overlapIssues.some(issue => issue.includes("more than one room")));
+  assert.throws(() => roomSnapshot(plan, () => overlap), /more than one room/);
+});
+
 test("OpenFOAM measures flow through all three model-derived patches",{skip:process.env.WM_PROJECT_VERSION!=="14"},async()=>{
   const {terminals,dimensionsM}=roomSnapshot(plan,fixture);
   const room=await thermalRoom({terminals,dimensionsM,initialK:293,layers:6,fitTerminals:true,maxCellM:spec.maxCellM});
