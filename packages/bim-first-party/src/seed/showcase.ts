@@ -5470,7 +5470,7 @@ function buildShowcase(modelId: string): ModelState {
       paragraphs: [
         { runs: [{ text: "ROOF SUPPORT   /   RTU-1", bold: true }] },
         { runs: [{ text: "Run export-sheet-set-pdf or sheet-sets to print this roof plan and M-101 together in one PDF from the saved Mechanical Review Set." }] },
-        { runs: [{ text: "Run linked-roof-seats for deck height and linked-clearance for service access. Linked depths measure bounds overlap. Verify in section." }] },
+        { runs: [{ text: "Run linked-roof-seats for height, linked-clearance for access and linked-run-crossings for runs and fittings. Check bounds in section." }] },
       ],
     },
     {
@@ -5874,7 +5874,7 @@ function buildShowcase(modelId: string): ModelState {
         { runs: [{ text: "R-17 / DEDICATED BRANCH REMAP", bold: true }] },
         { runs: [{ text: "Run storey-wall-face-part-copy with showcase=true to review LP-1 position 17 to 19. Only the receptacle and its branch copy to Level 2." }] },
         { runs: [{ text: "WALL RECESSES / R-01 50 mm, R-02 AND GFCI-M1 20 mm", bold: true }] },
-        { runs: [{ text: "Preview wall-recess with showcase=true and the Studio IFC. Check the linked wall in section even when the box fits its native recess." }] },
+        { runs: [{ text: "Preview wall-recess with showcase=true and the Studio IFC. Check the linked wall in section even when the box fits its native recess. On Web, preview ifc-unlink for Studio and check which wall would disappear." }] },
       ] },
     // The wall-symbol-under-run example reuses R-01 from this plan for
     // a side-by-side proof with and without a double-line overhead run.

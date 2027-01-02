@@ -228,12 +228,12 @@ function scalarCells(text,cells,valid,error) {
   const declaration = internalFieldDeclaration(text,error);
   const uniform = /^uniform\s+([^;\s]+)$/.exec(declaration);
   if (uniform) {
-    const value = Number(uniform[1]);
+    const value = solverNumber(uniform[1]);
     if (!valid(value)) throw Error(error);
     return Array(cells).fill(value);
   }
   const match = /^nonuniform\s+List<scalar>\s+(\d+)\s*\(([^()]*)\)$/.exec(declaration);
-  const values = match?.[2].trim() ? match[2].trim().split(/\s+/).map(Number) : [];
+  const values = match?.[2].trim() ? match[2].trim().split(/\s+/).map(solverNumber) : [];
   if (Number(match?.[1]) !== cells || values.length !== cells || !values.every(valid)) throw Error(error);
   return values;
 }

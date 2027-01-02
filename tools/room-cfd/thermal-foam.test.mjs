@@ -8,6 +8,15 @@ import { thermalRoom, integrateHeat, patches, pressureSolvers, verifyClippedPres
 import { cavityBenchmark } from "./cavity.mjs";
 
 const faces = v => Object.fromEntries(patches.map(p => [p,v]));
+test("read the same decimal solver numbers in uniform and listed temperature fields", () => {
+  for (const value of ["0x12c", "0b100101100", "0o454"]) {
+    assert.throws(() => temperatureCells(`internalField uniform ${value};`, 2), /Invalid air field/);
+    assert.throws(() => temperatureCells(`internalField nonuniform List<scalar> 2 (293 ${value});`, 2), /Invalid air field/);
+  }
+  assert.deepEqual(temperatureCells("internalField uniform 3e+2;", 2), [300, 300]);
+  assert.deepEqual(temperatureCells("internalField nonuniform List<scalar> 2 (293.5 3e2);", 2), [293.5, 300]);
+});
+
 test("keep absolute pressure convergence on every final pass and all orthogonal solves", () => {
   const orthogonal = pressureSolvers(false);
   assert.match(orthogonal,/"p_rgh\.\*" .*tolerance 1e-10; relTol 0;/);
