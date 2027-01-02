@@ -109,6 +109,9 @@ export function internalFieldDeclaration(text, error) {
     const word = text.slice(i, end);
     i = end;
     if (!keyExpected) continue;
+    // A dictionary splice or preprocessor directive could supply another
+    // field or swallow its key. The checkpoint must be self-contained.
+    if (word.startsWith("#") || word.startsWith("$")) throw Error(error);
     keyExpected = false;
     if (word !== "internalField") continue;
     if (declaration !== undefined) throw Error(error);
