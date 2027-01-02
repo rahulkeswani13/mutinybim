@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { thermalRoom, integrateHeat, patches, pressureSolvers, verifyClippedPressure, peakCourant } from "./thermal-foam.mjs";
+import { thermalRoom, integrateHeat, patches, pressureSolvers, verifyClippedPressure, peakCourant, temperatureCells } from "./thermal-foam.mjs";
 import { cavityBenchmark } from "./cavity.mjs";
 
 const faces = v => Object.fromEntries(patches.map(p => [p,v]));
@@ -55,6 +55,94 @@ test("include the final flux peak and reject incomplete Courant evidence",()=>{
   for (const bad of ["nan","-0.1",""]) {
     assert.throws(()=>peakCourant(history,2,endpoint.replace("0.51",bad),2),/Courant/);
   }
+});
+
+test("require one unambiguous top-level Courant endpoint internalField declaration", () => {
+  const history = [0,0,0.3].map(n=>"Courant Number mean: 0 max: "+n+"\n").join("");
+  const u1 = "internalField uniform 0.1;";
+  const u2 = "internalField uniform 0.2;";
+  const l1 = "internalField nonuniform List<scalar> 2 (0.1 0.2);";
+  const l2 = "internalField nonuniform List<scalar> 2 (0.1 0.51);";
+  for (const [label, badEndpoint] of [
+    ["duplicate uniform", `${u1} ${u2}`],
+    ["duplicate list", `${l1}\n${l2}`],
+    ["uniform then nonuniform", `${u1}\n${l2}`],
+    ["nonuniform then uniform", `${l1}\n${u2}`],
+    ["missing", "FoamFile { object endpointCo; }\nboundaryField { xMin { value $internalField; } }"],
+    ["malformed then valid uniform", `internalField bad; ${u2}`],
+    ["invalid scalar then valid list", `internalField uniform NaN; ${l2}`],
+    ["equals statement then valid uniform", `internalField=1; ${u2}`],
+    ["missing semicolon", "internalField uniform 0.2"],
+  ]) {
+    assert.throws(() => peakCourant(history, 2, badEndpoint, 2), /Courant/, label);
+  }
+  const commentedEndpoint = [
+    "/* internalField uniform 0.9; */",
+    "FoamFile { version 2.0; format ascii; class volScalarField; object internalField; }",
+    "// internalField nonuniform List<scalar> 2 (0.9 0.9);",
+    'note "internalField uniform 0.8;";',
+    "myInternalField uniform 0.7; internalFieldFoo uniform 0.6; my_internalField=1; backup $internalField;",
+    "dimensions [0 0 0 0 0 0 0];",
+    "internalField uniform 0.4;",
+    "boundaryField { xMin { type calculated; value $internalField; } internalField { type zeroGradient; } }",
+  ].join("\n");
+  assert.equal(peakCourant(history, 2, commentedEndpoint, 2), 0.4);
+});
+
+test("require one unambiguous top-level temperature internalField declaration", () => {
+  const u1 = "internalField uniform 293;";
+  const u2 = "internalField uniform 315;";
+  const l1 = "internalField nonuniform List<scalar> 2 (293 294);";
+  const l2 = "internalField nonuniform List<scalar> 2 (315 316);";
+  for (const [label, fieldText] of [
+    ["duplicate uniform", `${u1} ${u2}`],
+    ["identical duplicate uniform", `${u1}${u1}`],
+    ["duplicate list", `${l1}\n${l2}`],
+    ["uniform then nonuniform", `${u1}\n${l2}`],
+    ["nonuniform then uniform", `${l1}\n${u2}`],
+    ["missing", "FoamFile { object T; }\ndimensions [0 0 0 1 0 0 0];\nboundaryField { xMin { value $internalField; } }"],
+    ["commented out only", `// ${u1}\n/* ${l1} */`],
+    ["similar names only", `myInternalField uniform 293; internalFieldFoo uniform 293; backup $internalField;`],
+    ["malformed then valid uniform", `internalField bad; ${u1}`],
+    ["invalid scalar then valid uniform", `internalField uniform NaN; ${u1}`],
+    ["invalid scalar then valid list", `internalField uniform NaN; ${l1}`],
+    ["empty statement then valid uniform", `internalField; ${u1}`],
+    ["equals statement then valid uniform", `internalField=1; ${u1}`],
+    ["block then valid uniform", `internalField { x 1; } ${u1}`],
+    ["missing semicolon before second", `internalField uniform 293\n${u2}`],
+    ["missing semicolon at eof", "internalField uniform 293"],
+    ["trailing tokens after uniform", "internalField uniform 293 extra;"],
+    ["unclosed block comment", `${u1} /* unclosed`],
+    ["unclosed string", `${u1} note "unclosed`],
+    ["unmatched closing brace", `${u1} }`],
+    ["unclosed brace", `${u1} boundaryField {`],
+  ]) {
+    assert.throws(() => temperatureCells(fieldText, 2), /Invalid air field\./, label);
+  }
+  const full = [
+    "/* Header comment: internalField uniform 330; */",
+    "FoamFile { version 2.0; format ascii; class volScalarField; object internalField; }",
+    "// internalField uniform 325;",
+    'note "internalField uniform 320; /* { } \\" \\\\";',
+    "myInternalField uniform 315; internalFieldFoo uniform 310; my_internalField=1; backup $internalField;",
+    "tags (internalField);",
+    "dimensions [0 0 0 1 0 0 0];",
+    "internalField/*gap*/uniform 293;",
+    "boundaryField {",
+    "  xMin { type fixedValue; value $internalField; }",
+    "  internalField { type zeroGradient; }",
+    '  "wall{1}" { /* internalField uniform 305; */ type zeroGradient; }',
+    "}",
+  ].join("\n");
+  assert.deepEqual(temperatureCells(full, 2), [293, 293]);
+  const commentedList = [
+    "dimensions [0 0 0 1 0 0 0];",
+    "internalField//gap\nnonuniform List<scalar> 2 (",
+    "  293 // cell 0",
+    "  294 /* cell 1 */",
+    ");",
+  ].join("\n");
+  assert.deepEqual(temperatureCells(commentedList, 2), [293, 294]);
 });
 
 test("integrate area-weighted rates at substep ends, never count the restart sample twice", () => {

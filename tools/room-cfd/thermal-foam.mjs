@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { solverNumber, solverTime } from "./solver-history.mjs";
+import { internalFieldDeclaration, solverNumber, solverTime } from "./solver-history.mjs";
 // Host only. Generate every case locally. Never load a caller's OpenFOAM dictionary.
 import { checkSpecificHeat, DENSITY_KG_M3, SPECIFIC_HEAT_J_KG_K } from "./reference-air.mjs";
 import { execFile } from "node:child_process";
@@ -225,9 +225,14 @@ export function checkTerminals(terminals,mesh,jets,model,openings,maxCellM,fitTe
 }
 
 function scalarCells(text,cells,valid,error) {
-  const uniform = /\binternalField\s+uniform\s+([^;\s]+)\s*;/.exec(text);
-  if (uniform && valid(Number(uniform[1]))) return Array(cells).fill(Number(uniform[1]));
-  const match = /\binternalField\s+nonuniform\s+List<scalar>\s+(\d+)\s*\(([^()]*)\)\s*;/.exec(text);
+  const declaration = internalFieldDeclaration(text,error);
+  const uniform = /^uniform\s+([^;\s]+)$/.exec(declaration);
+  if (uniform) {
+    const value = Number(uniform[1]);
+    if (!valid(value)) throw Error(error);
+    return Array(cells).fill(value);
+  }
+  const match = /^nonuniform\s+List<scalar>\s+(\d+)\s*\(([^()]*)\)$/.exec(declaration);
   const values = match?.[2].trim() ? match[2].trim().split(/\s+/).map(Number) : [];
   if (Number(match?.[1]) !== cells || values.length !== cells || !values.every(valid)) throw Error(error);
   return values;

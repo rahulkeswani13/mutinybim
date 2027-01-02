@@ -61,6 +61,63 @@ test("read decimal and scientific velocity tokens and reject other number syntax
   assert.throws(() => velocityCells(`internalField nonuniform List<vector> 3 (${middle});`, 3), /Invalid velocity vector\./, "invalid middle vector");
 });
 
+test("require one unambiguous top-level velocity internalField declaration", () => {
+  const u1 = "internalField uniform (1 0 0);";
+  const u2 = "internalField uniform (2 0 0);";
+  const l1 = "internalField nonuniform List<vector> 1 ((1 0 0));";
+  const l2 = "internalField nonuniform List<vector> 1 ((2 0 0));";
+  for (const [label, fieldText] of [
+    ["duplicate uniform", `${u1} ${u2}`],
+    ["identical duplicate uniform", `${u1}${u1}`],
+    ["duplicate list", `${l1}\n${l2}`],
+    ["uniform then nonuniform", `${u1}\n${l2}`],
+    ["nonuniform then uniform", `${l1}\n${u2}`],
+    ["missing", "FoamFile { object U; }\ndimensions [0 1 -1 0 0 0 0];\nboundaryField { xMin { value $internalField; } }"],
+    ["commented out only", `// ${u1}\n/* ${l1} */`],
+    ["similar names only", `myInternalField uniform (1 0 0); internalFieldFoo uniform (1 0 0); backup $internalField;`],
+    ["malformed then valid uniform", `internalField bad; ${u1}`],
+    ["malformed vector then valid uniform", `internalField uniform (nan 0 0); ${u1}`],
+    ["empty statement then valid uniform", `internalField; ${u1}`],
+    ["equals statement then valid uniform", `internalField=1; ${u1}`],
+    ["block then valid uniform", `internalField { x 1; } ${u1}`],
+    ["missing semicolon before second", `internalField uniform (1 0 0)\n${u2}`],
+    ["missing semicolon at eof", "internalField uniform (1 0 0)"],
+    ["truncated list", "internalField nonuniform List<vector> 1 ((1 0 0)"],
+    ["trailing tokens after uniform", "internalField uniform (1 0 0) extra;"],
+    ["unclosed block comment", `${u1} /* unclosed`],
+    ["unclosed string", `${u1} note "unclosed`],
+    ["unmatched closing brace", `${u1} }`],
+    ["unclosed brace", `${u1} boundaryField {`],
+  ]) {
+    assert.throws(() => velocityCells(fieldText, 1), /Invalid velocity field\./, label);
+  }
+  const full = [
+    "/* Header comment: internalField uniform (9 9 9); */",
+    "FoamFile { version 2.0; format ascii; class volVectorField; object internalField; }",
+    "// internalField uniform (8 8 8);",
+    'note "internalField uniform (7 7 7); /* { } \\" \\\\";',
+    "myInternalField uniform (6 6 6); internalFieldFoo uniform (5 5 5); my_internalField=1; backup $internalField;",
+    "tags (internalField);",
+    "dimensions [0 1 -1 0 0 0 0];",
+    "internalField/*gap*/uniform (1 0 0);",
+    "boundaryField {",
+    "  xMin { type fixedValue; value $internalField; }",
+    "  internalField { type zeroGradient; }",
+    '  "(yMin|yMax)" { /* internalField uniform (4 4 4); */ type noSlip; }',
+    '  "patch{1}" { type noSlip; }',
+    "}",
+  ].join("\n");
+  assert.deepEqual(velocityCells(full, 1), [[1, 0, 0]]);
+  const commentedList = [
+    "dimensions [0 1 -1 0 0 0 0];",
+    "internalField//gap\nnonuniform List<vector> 2 (",
+    "  (1 0 0) // cell 0",
+    "  (0 2 0) /* cell 1 */",
+    ");",
+  ].join("\n");
+  assert.deepEqual(velocityCells(commentedList, 2), [[1, 0, 0], [0, 2, 0]]);
+});
+
 test("sample the native checkpoint after retrying a nonuniform thermal trial",
   {skip:process.env.WM_PROJECT_VERSION !== "14"},async t => {
     const occupied = [{id:"warm",localM:[0.01,1,1]}, {id:"cool",localM:[2.99,1,1]}];

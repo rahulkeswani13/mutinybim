@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Host only. Run with node --import tsx in an isolated Foundation v14 worker.
 // Never accept dictionaries, paths, library names or solver options from a model.
-import { solverNumber } from "./solver-history.mjs";
+import { internalFieldDeclaration, solverNumber } from "./solver-history.mjs";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -29,13 +29,15 @@ function parseVector(text) {
 }
 
 export function velocityCells(fieldText, cells) {
-  const uniform = /\binternalField\s+uniform\s+\(([^()]*)\)\s*;/.exec(fieldText);
+  const declaration = internalFieldDeclaration(fieldText, "Invalid velocity field.");
+  const uniform = /^uniform\s+\(([^()]*)\)$/.exec(declaration);
   if (uniform) {
     const vector = parseVector(uniform[1]);
     return Array.from({ length: cells }, () => [...vector]);
   }
-  const list = /\binternalField\s+nonuniform\s+List<vector>\s+(\d+)\s*\(([^;]*)\)\s*;/.exec(fieldText);
-  if (!list || Number(list[1]) !== cells) throw Error("Incorrect velocity cell count.");
+  const list = /^nonuniform\s+List<vector>\s+(\d+)\s*\(([^;]*)\)$/.exec(declaration);
+  if (!list) throw Error("Invalid velocity field.");
+  if (Number(list[1]) !== cells) throw Error("Incorrect velocity cell count.");
   const vectors = [];
   const item = /\s*\(([^()]*)\)/y;
   const data = list[2].trim();

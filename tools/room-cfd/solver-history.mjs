@@ -17,3 +17,125 @@ export function solverTime(line, previous, history) {
   }
   return time;
 }
+
+function skipString(text, start, error) {
+  let i = start + 1;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      if (i + 1 >= text.length) throw Error(error);
+      i += 2;
+      continue;
+    }
+    if (text[i] === '"') return i + 1;
+    i++;
+  }
+  throw Error(error);
+}
+
+function skipComment(text, start, error) {
+  if (text[start + 1] === "/") {
+    let i = start + 2;
+    while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+    return i;
+  }
+  const end = text.indexOf("*/", start + 2);
+  if (end === -1) throw Error(error);
+  return end + 2;
+}
+
+const isWordBreak = ch => ch === undefined || /\s/.test(ch) || "{}();\"=".includes(ch);
+const isCommentStart = (text, i) => text[i] === "/" && (text[i + 1] === "/" || text[i + 1] === "*");
+
+function readWord(text, start) {
+  let i = start;
+  while (i < text.length && !isWordBreak(text[i]) && !isCommentStart(text, i)) i++;
+  return i;
+}
+
+/** Require one unambiguous top-level ASCII internalField statement. */
+export function internalFieldDeclaration(text, error) {
+  let declaration;
+  let depth = 0;
+  let parens = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (isCommentStart(text, i)) {
+      i = skipComment(text, i, error);
+      continue;
+    }
+    if (ch === '"') {
+      i = skipString(text, i, error);
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      if (depth === 0) throw Error(error);
+      depth--;
+      i++;
+      continue;
+    }
+    if (depth > 0) {
+      i++;
+      continue;
+    }
+    if (ch === "(") {
+      parens++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parens === 0) throw Error(error);
+      parens--;
+      i++;
+      continue;
+    }
+    if (parens > 0 || isWordBreak(ch)) {
+      i++;
+      continue;
+    }
+    const end = readWord(text, i);
+    const word = text.slice(i, end);
+    i = end;
+    if (word !== "internalField") continue;
+    if (declaration !== undefined) throw Error(error);
+    const parts = [];
+    let chunk = i;
+    let terminated = false;
+    while (i < text.length) {
+      const next = text[i];
+      if (isCommentStart(text, i)) {
+        parts.push(text.slice(chunk, i), " ");
+        i = skipComment(text, i, error);
+        chunk = i;
+        continue;
+      }
+      if (next === '"') {
+        i = skipString(text, i, error);
+        continue;
+      }
+      if (next === "{" || next === "}") throw Error(error);
+      if (next === ";") {
+        parts.push(text.slice(chunk, i));
+        i++;
+        terminated = true;
+        break;
+      }
+      if (!isWordBreak(next)) {
+        const wordEnd = readWord(text, i);
+        if (text.slice(i, wordEnd) === "internalField") throw Error(error);
+        i = wordEnd;
+        continue;
+      }
+      i++;
+    }
+    if (!terminated) throw Error(error);
+    declaration = parts.join("").trim();
+  }
+  if (depth !== 0 || parens !== 0 || declaration === undefined) throw Error(error);
+  return declaration;
+}
