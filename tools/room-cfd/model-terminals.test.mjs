@@ -156,6 +156,116 @@ test("count each air terminal once toward the 24-device limit",()=>{
   }
 });
 
+const GENERAL_BALANCE_WARNING = "Balance supply against return and exhaust before requesting a coupled run.";
+
+test("report airflow imbalance size and direction when every terminal is mapped",()=>{
+  const balanced = fixture();
+  assert.deepEqual(roomTerminals(balanced.model,"study").mapping.issues,[]);
+  assert.doesNotThrow(()=>roomSnapshot(plan,()=>balanced));
+
+  for (const [airflow,expected] of [
+    [19,`Supply is short of return and exhaust by 1 CFM (0.0004719474432 m³/s). ${GENERAL_BALANCE_WARNING}`],
+    [19.875,`Supply is short of return and exhaust by 0.125 CFM (0.0000589934304 m³/s). ${GENERAL_BALANCE_WARNING}`],
+    [21,`Supply exceeds return and exhaust by 1 CFM (0.0004719474432 m³/s). ${GENERAL_BALANCE_WARNING}`],
+    [20.125,`Supply exceeds return and exhaust by 0.125 CFM (0.0000589934304 m³/s). ${GENERAL_BALANCE_WARNING}`],
+  ]) {
+    const data = fixture();
+    data.model.elements.S.values.airflow = airflow;
+    const {mapping} = roomTerminals(data.model,"study");
+    assert.deepEqual(mapping.issues,[expected],String(airflow));
+    if (airflow === 19) {
+      assert.deepEqual(
+        roomTerminalsRead.run(data.model,{spaceId:"study"},{complete:true}).mapping.issues,
+        [expected],
+      );
+    }
+    assert.throws(()=>roomSnapshot(plan,()=>data),err=>err.message.includes(expected));
+  }
+
+  for (const airflow of [20.00001,20.00000022]) {
+    const data = fixture();
+    data.model.elements.S.values.airflow = airflow;
+    const {mapping} = roomTerminals(data.model,"study");
+    assert.equal(mapping.issues.length,1,String(airflow));
+    const [message] = mapping.issues;
+    const match = message.match(/^Supply exceeds return and exhaust by ([0-9.eE+-]+) CFM \(([0-9.eE+-]+) m³\/s\)\. /);
+    assert.ok(match,message);
+    const expectedCfm = airflow - 20;
+    const expectedM3s = expectedCfm * 0.028316846592 / 60;
+    const actualCfm = Number(match[1]);
+    const actualM3s = Number(match[2]);
+    assert.ok(Math.abs(actualCfm - expectedCfm) <= expectedCfm * 1e-6,message);
+    assert.ok(Math.abs(actualM3s - expectedM3s) <= expectedM3s * 1e-6,message);
+    assert.throws(()=>roomSnapshot(plan,()=>data),err=>err.message.includes(message));
+  }
+
+  // Within the 1e-10 m³/s tolerance: 2e-7 CFM is about 9.439e-11 m³/s.
+  {
+    const data = fixture();
+    data.model.elements.S.values.airflow = 20.0000002;
+    assert.deepEqual(roomTerminals(data.model,"study").mapping.issues,[]);
+    assert.doesNotThrow(()=>roomSnapshot(plan,()=>data));
+  }
+
+  // Unmapped or zero-flow terminals leave totals incomplete even when both sides are positive.
+  for (const [label,mutate,pattern] of [
+    ["point terminal",e=>{e.T={kind:"terminal",id:"T",version:1,authoredRev:{},position:{x:11600,y:-1700},systemClass:"return"};},/^T has no physical face/],
+    ["off-surface",e=>{e.S2={...e.S,id:"S2",offsetMm:2400,values:{airflow:10}};},/^S2 Check the terminal position/],
+    ["rotated plate",e=>{e.S2={...e.S,id:"S2",rotationDeg:30,values:{airflow:10}};},/^S2 is rotated/],
+    ["multi-room plate",e=>{
+      e.S2={...e.S,id:"S2",position:{x:10745,y:-2690},values:{airflow:10}};
+      e.another={...e.study,id:"another",bounds:{kind:"outline",outline:[[0,-1000],[3000,-1000],[3000,500],[0,500]].map(([x,y])=>({x:10000+x,y:y-3000}))}};
+    },/^S2 touches more than one room/],
+    ["zero neck flow",e=>{e.S2={...e.S,id:"S2",values:{airflow:0}};},/^S2 Check the service and positive airflow/],
+  ]) {
+    const data = fixture();
+    data.model.elements.S.values.airflow = 19;
+    mutate(data.model.elements);
+    const {issues,supplyM3s,outletM3s} = roomTerminals(data.model,"study").mapping;
+    assert.ok(supplyM3s>0 && outletM3s>0,label);
+    assert.ok(issues.includes(GENERAL_BALANCE_WARNING),`${label}: ${issues}`);
+    assert.ok(issues.some(issue=>pattern.test(issue)),`${label}: ${issues}`);
+    assert.ok(issues.every(issue=>!issue.includes("short of") && !issue.includes("exceeds")),`${label}: ${issues}`);
+    assert.throws(()=>roomSnapshot(plan,()=>data),label);
+  }
+
+  // Overlapping mapped terminals still contribute their flows to both totals.
+  {
+    const data = fixture();
+    data.model.elements.S.values.airflow = 19;
+    data.model.elements.S2 = {...data.model.elements.S,id:"S2",values:{airflow:10}};
+    const {issues} = roomTerminals(data.model,"study").mapping;
+    assert.ok(issues.some(issue=>issue.includes(" overlaps ")),String(issues));
+    assert.ok(issues.some(issue=>issue.startsWith("Supply exceeds return and exhaust by 9 CFM (")),String(issues));
+    assert.throws(()=>roomSnapshot(plan,()=>data));
+  }
+
+  // Balanced mapped totals with an unmapped terminal emit only the mapping issue.
+  {
+    const data = fixture();
+    data.model.elements.S2 = {...data.model.elements.S,id:"S2",rotationDeg:30,values:{airflow:10}};
+    const {issues} = roomTerminals(data.model,"study").mapping;
+    assert.deepEqual(issues,["S2 is rotated. Align the plate edges to the model axes."]);
+    assert.throws(()=>roomSnapshot(plan,()=>data));
+  }
+
+  // Absent supply side keeps the general warning rather than claiming a deficit.
+  {
+    const data = fixture();
+    delete data.model.elements.S;
+    assert.deepEqual(roomTerminals(data.model,"study").mapping.issues,[GENERAL_BALANCE_WARNING]);
+  }
+
+  // Absent outlet side keeps the general warning rather than claiming an excess.
+  {
+    const data = fixture();
+    delete data.model.elements.R;
+    delete data.model.elements.E;
+    assert.deepEqual(roomTerminals(data.model,"study").mapping.issues,[GENERAL_BALANCE_WARNING]);
+    assert.throws(()=>roomSnapshot(plan,()=>data),err=>err.message.includes(GENERAL_BALANCE_WARNING));
+  }
+});
+
 test("OpenFOAM measures flow through all three model-derived patches",{skip:process.env.WM_PROJECT_VERSION!=="14"},async()=>{
   const {terminals,dimensionsM}=roomSnapshot(plan,fixture);
   const room=await thermalRoom({terminals,dimensionsM,initialK:293,layers:6,fitTerminals:true,maxCellM:spec.maxCellM});

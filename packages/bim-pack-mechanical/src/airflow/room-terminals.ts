@@ -3,7 +3,7 @@ import {
   spaceMeasure, spacesOnLevel, clipPolygonToConvex, elementsOfKind, isLiveElement, isPlaced, pointInPolygon,
   pointOutlineDistance, signedPolygonArea, spaceOutlines, type ModelState,
 } from "@permitzip/bim-kernel";
-import { to } from "@permitzip/bim-units";
+import { convert, to } from "@permitzip/bim-units";
 import type { MechanicalPackRead } from "../agent-tools";
 import { resolveAirTerminalFlow } from "../air-terminal-flow";
 import { carriesAir } from "../kinds";
@@ -38,6 +38,12 @@ export interface RoomTerminalsResult {
   };
 }
 
+const BALANCE_WARNING = "Balance supply against return and exhaust before requesting a coupled run.";
+
+function formatFlow(value: number): string {
+  return String(Number(value.toPrecision(10)));
+}
+
 /** Surface contact establishes location and ownership. Resolve effective openings and supply temperature separately. */
 export function roomTerminals(model: ModelState, spaceId: string): RoomTerminalsResult {
   const target = extractRoomShell(model, spaceId);
@@ -64,6 +70,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
   const issues: string[] = [];
   const reviewed = new Set<string>();
   let supplyM3s = 0, outletM3s = 0;
+  let incomplete = false;
   const tooMany = (): RoomTerminalsResult => ({ refused: "Review at most 24 air terminals in one room." });
   // Count distinct devices that contribute a face, a diagnostic or both. Unrelated
   // rooms, levels and non-air-terminal parts never reach this check.
@@ -79,6 +86,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
       if (carriesAir(part) && (!part.partition?.level || [level.name, level.id].includes(part.partition.level)) &&
           outlines.some(r => pointInPolygon(part.position, r) || pointOutlineDistance(part.position,r) <= 1)) {
         if (!countDevice(part.id)) return tooMany();
+        incomplete = true;
         issues.push(part.id + " has no physical face. Verify its level and use a placed terminal.");
       }
       continue;
@@ -90,6 +98,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
     if (match.status !== "matched") {
       if ((match.status === "blocked" && match.issue.surfaceIds.length) || outlines.some(r => pointInPolygon(part.position, r) || pointOutlineDistance(part.position,r) <= 1)) {
         if (!countDevice(part.id)) return tooMany();
+        incomplete = true;
         issues.push(part.id + " " + (match.status === "blocked" ? match.issue.message : "Check the terminal position against the mounting surface."));
       }
       continue;
@@ -105,6 +114,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
     const toM: [number, number] = [Math.max(...x), Math.max(...y)];
     if (verticesM.some(p => Math.min(Math.abs(p[u] - x0 - fromM[0]), Math.abs(p[u] - x0 - toM[0])) > 1e-8 ||
         Math.min(Math.abs(p[v] - y0 - fromM[1]), Math.abs(p[v] - y0 - toM[1])) > 1e-8)) {
+      incomplete = true;
       issues.push(part.id + " is rotated. Align the plate edges to the model axes.");
       continue;
     }
@@ -118,6 +128,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
       const axis = u === 1 ? 0 : 1;
       const outer = patch.endsWith("Min") ? min(axis) : Math.max(...points.map(p => p[axis]));
       if (verticesM.some(p => Math.abs(p[axis] - outer) > 0.001000001)) {
+        incomplete = true;
         issues.push(part.id + " is on an inset wall. Review the room patch before running.");
         continue;
       }
@@ -129,6 +140,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
     }
     if (signedPolygonArea(corners) < 0) corners.reverse();
     if (nearby.some(r => Math.abs(signedPolygonArea(clipPolygonToConvex(r,corners))) > 1)) {
+      incomplete = true;
       issues.push(part.id + " touches more than one room. Check the plate and space boundaries.");
       continue;
     }
@@ -140,6 +152,7 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
     const role = neck?.role;
     const kind = role === "supply_air" ? "supply" : role === "return_air" ? "return" : role === "exhaust_air" ? "exhaust" : null;
     if (!resolved.usable || !kind || !neck?.flowM3s || !neck.flowSource || neck.connectorId !== connectorId || resolved.connectors.length !== 1) {
+      incomplete = true;
       issues.push(part.id + " Check the service and positive airflow on its neck. " + (resolved.issues[0]?.message ?? ""));
       continue;
     }
@@ -149,8 +162,15 @@ export function roomTerminals(model: ModelState, spaceId: string): RoomTerminals
     faces.push({ id: part.id, typeId: part.typeId, connectorId, surfaceId, kind, patch, fromM, toM,
       flowM3s, flowSource: neck.flowSource });
   }
-  if (!supplyM3s || !outletM3s || Math.abs(supplyM3s - outletM3s) > 1e-10) {
-    issues.push("Balance supply against return and exhaust before requesting a coupled run.");
+  const diffM3s = supplyM3s - outletM3s;
+  if (!supplyM3s || !outletM3s || Math.abs(diffM3s) > 1e-10) {
+    if (incomplete || !supplyM3s || !outletM3s) {
+      issues.push(BALANCE_WARNING);
+    } else {
+      const absM3s = Math.abs(diffM3s);
+      const direction = diffM3s < 0 ? "is short of" : "exceeds";
+      issues.push(`Supply ${direction} return and exhaust by ${formatFlow(convert(absM3s, "m3/s", "cfm"))} CFM (${formatFlow(absM3s)} m³/s). ${BALANCE_WARNING}`);
+    }
   }
   faces.sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   return { mapping: { spaceId, revision: model.revision, faces, issues: issues.sort(), supplyM3s, outletM3s } };
